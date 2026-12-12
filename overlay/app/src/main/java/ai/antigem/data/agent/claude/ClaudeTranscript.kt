@@ -104,8 +104,11 @@ class ClaudeTranscript {
         class Thinking(val text: StringBuilder = StringBuilder(), var streaming: Boolean = false) : Part()
         class Text(val text: StringBuilder = StringBuilder()) : Part()
         class Tool(val toolUseId: String) : Part()
-        /** [limit]: the model's limit is used up, so the auto model fallback may switch and retry. */
-        class Error(val title: String, val message: String, val limit: Boolean = false) : Part()
+        /**
+         * [errorKind] for the auto model fallback: "model_failure" when this model/provider could not serve the
+         * turn (switch and retry), "not_model_failure" for local/account/permission failures (never switch).
+         */
+        class Error(val title: String, val message: String, val errorKind: String = "not_model_failure") : Part()
     }
 
     private class ToolState(
@@ -574,8 +577,12 @@ class ClaudeTranscript {
                 ) needsLogin = true
                 // the CLI also writes the same text as a message of its own: show it once
                 (turn.parts.lastOrNull() as? Part.Text)?.takeIf { it.text.toString().trim() == msg.trim() }?.let { turn.parts.remove(it) }
+                // a final result error is the model/provider failing to serve the turn, unless it is an ending
+                // switching cannot fix (max turns, context, permission mode…) or a Claude sign-in problem
+                val modelFailure = r.subtype != "error_max_turns" && (custom || !needsLogin) &&
+                    LimitErrors.isModelFailureText(msg, assumeUnknown = true)
                 turn.parts.add(Part.Error(if (custom) providerErrorTitle(msg) else errorTitle(r.subtype, msg), msg,
-                    limit = r.subtype != "error_max_turns" && LimitErrors.isLimitText(msg)))
+                    errorKind = if (modelFailure) "model_failure" else "not_model_failure"))
             }
             touch(turn)
         }
@@ -928,7 +935,7 @@ class ClaudeTranscript {
                         put("userMessage", part.message)
                         put("shortError", part.message)
                         put("fullError", "")
-                        if (part.limit) put("errorKind", "limit")
+                        put("errorKind", part.errorKind)
                     }
                     contentParts.add("<!-- error -->\n${ClaudeJson.encodeToString(err)}\n<!-- /error -->")
                 }
