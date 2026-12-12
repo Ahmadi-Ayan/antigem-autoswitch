@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import ai.antigem.data.agent.AgentChatBackend
 import ai.antigem.data.agent.ChatSessionStore
+import ai.antigem.data.agent.ModelRetrySignal
 import ai.antigem.data.remote.dto.AskQuestionResponseItemDto
 import ai.antigem.domain.model.AgentKind
 import ai.antigem.domain.model.AiModel
@@ -122,6 +123,11 @@ class OpenCodeChatBackend(
     private val _selectedModelId = MutableStateFlow(prefs.model.value)
     /** "provider/model" of the chat on screen (blank until OpenCode's default is known). */
     val selectedModelId: StateFlow<String> = _selectedModelId.asStateFlow()
+
+    private val _modelRetrySignal = MutableStateFlow<ModelRetrySignal?>(null)
+    /** OpenCode scheduled an internal retry (`session.retry.scheduled`): the auto model fallback switches at once. */
+    val modelRetrySignal: StateFlow<ModelRetrySignal?> = _modelRetrySignal.asStateFlow()
+    private var retrySignalSeq = 0L
     private val _providers = MutableStateFlow<List<OpenCodeProviderInfo>>(emptyList())
     val providers: StateFlow<List<OpenCodeProviderInfo>> = _providers.asStateFlow()
 
@@ -1265,6 +1271,24 @@ class OpenCodeChatBackend(
         }
     }
 
+    /**
+     * Asks the newest prompt again (the early model fallback interrupted the turn on its first scheduled retry,
+     * before any error card existed): reload first so the prompt carries its server id, then revert and resend.
+     */
+    fun regenerateLatestPrompt() {
+        backendScope.launch(worker) {
+            val sid = attachedId ?: return@launch
+            if (transcript.isTurnActive) { _toasts.tryEmit("Stop the reply first"); return@launch }
+            reload(sid)
+            if (attachedId != sid || transcript.isTurnActive) return@launch
+            val prompt = transcript.latestPrompt()
+            if (prompt == null || prompt.pending) { _toasts.tryEmit("Nothing to retry here"); return@launch }
+            if (!revertTo(sid, prompt.id, restoreFiles = false)) return@launch
+            reload(sid)
+            withContextMain { sendMessage(prompt.text) }
+        }
+    }
+
     /** Edits a sent prompt: the chat goes back to right before it (optionally restoring the files changed since) and its text returns to the input. */
     fun editMessage(userMessageId: String, restoreFiles: Boolean, onRestored: (String) -> Unit) {
         backendScope.launch(worker) {
@@ -1326,6 +1350,14 @@ class OpenCodeChatBackend(
             startWatchdog()
         }
         val changed = transcript.apply(type, d)
+        if (type == "session.retry.scheduled") {
+            // tell the auto model fallback on the first scheduled retry: it interrupts and switches models
+            // instead of waiting through OpenCode's own retries
+            _modelRetrySignal.value = ModelRetrySignal(
+                sid, _selectedModelId.value,
+                transcript.lastRetryModelFailure && !transcript.compacting, ++retrySignalSeq
+            )
+        }
         if (type == "session.retry.scheduled" && transcript.retries > OpenCodeTranscript.MAX_RETRIES) {
             // OpenCode would keep retrying a provider that keeps failing: stop after a few tries and say why
             val why = transcript.lastRetryError
