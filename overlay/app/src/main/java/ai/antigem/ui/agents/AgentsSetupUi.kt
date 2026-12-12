@@ -240,7 +240,7 @@ fun AgentsSettingsPage(
         val vibrateOnDone by ai.antigem.data.agent.ChatCompletionMonitor.vibrate.collectAsState()
         val vibrateNeedsYou by ai.antigem.data.attention.AgentNotifier.vibrateNeedsYou.collectAsState()
         ai.antigem.data.agent.ModelFallback.init(androidx.compose.ui.platform.LocalContext.current)
-        val autoSwitchOnLimit by ai.antigem.data.agent.ModelFallback.enabled.collectAsState()
+        val autoSwitchModel by ai.antigem.data.agent.ModelFallback.enabled.collectAsState()
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -249,11 +249,11 @@ fun AgentsSettingsPage(
             Column {
                 SearchableSetting(
                     SettingsSection.AGENTS, L.agents.setupUi.autoSwitchModelOnLimit, hint = L.agents.setupUi.whenAModelsLimitIsUsed,
-                    keywords = "fallback limit quota rate switch model retry"
+                    keywords = "fallback limit quota rate switch model retry working unavailable provider error"
                 ) {
                     VibrateRow(
                         L.agents.setupUi.autoSwitchModelOnLimit, L.agents.setupUi.whenAModelsLimitIsUsed,
-                        autoSwitchOnLimit, { ai.antigem.data.agent.ModelFallback.setEnabled(it) }
+                        autoSwitchModel, { ai.antigem.data.agent.ModelFallback.setEnabled(it) }
                     )
                 }
                 SearchableSetting(
