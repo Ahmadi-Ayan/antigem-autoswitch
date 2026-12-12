@@ -1,0 +1,75 @@
+name: Build AntiGem (auto-switch)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout overlay
+        uses: actions/checkout@v4
+
+      - name: Clone AntiGem v2.0.8
+        run: |
+          git clone --depth 1 --branch v2.0.8 https://github.com/antigem/antigem.git src
+          cd src
+          git submodule update --init --depth 1 termux-am termux-terminal-emulator
+
+      - name: Apply auto-switch overlay
+        run: |
+          cp -r overlay/app src/
+          # Three large files travel gzip+base64 (push size limit); decode them into place.
+          find overlay-b64 -name '*.gz.b64' | while read -r f; do
+            target="src/${f#overlay-b64/}"
+            target="${target%.gz.b64}"
+            mkdir -p "$(dirname "$target")"
+            base64 -d "$f" | gunzip > "$target"
+          done
+          python3 scripts/inject_strings.py
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: src/agy_ide_bridge/go.mod
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        run: |
+          cd src
+          chmod +x gradlew scripts/build_all_apks.sh
+          set -o pipefail
+          ./scripts/build_all_apks.sh 2>&1 | tee ../build.log
+
+      - name: Publish APK release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: AntiGem auto-switch build ${{ github.run_number }}
+          body: AntiGem 2.0.8 + auto model switch when a model limit runs out. Debug build — installs alongside the release app (separate data).
+          files: src/output/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Report failure as issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          { echo 'Build failed. Last part of the log:'; echo; echo '```'; tail -c 55000 build.log 2>/dev/null || echo '(no build log)'; echo '```'; } > issue-body.md
+          gh issue create --title "Build failed (run ${{ github.run_number }})" --body-file issue-body.md
