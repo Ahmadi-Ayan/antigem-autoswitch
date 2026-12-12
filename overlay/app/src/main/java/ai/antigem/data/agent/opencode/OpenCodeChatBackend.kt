@@ -1232,7 +1232,8 @@ class OpenCodeChatBackend(
                         val model = _selectedModelId.value.substringAfter('/').ifBlank { L.agent.openCodeChatBackend.theModel }
                         transcript.addError(
                             L.agent.openCodeChatBackend.noAnswerFromTheModel,
-                            L.agent.openCodeChatBackend.modelDidNotAnswerForSeconds(model, STALL_MS / 1000)
+                            L.agent.openCodeChatBackend.modelDidNotAnswerForSeconds(model, STALL_MS / 1000),
+                            errorKind = "model_failure"
                         )
                         transcript.setNotice(null)
                         emitNow()
@@ -1331,7 +1332,7 @@ class OpenCodeChatBackend(
             transcript.addError(
                 "Gave up after ${OpenCodeTranscript.MAX_RETRIES} retries",
                 "The provider kept failing" + (if (why.isNotBlank()) ": $why" else ".") + " Try again later or pick another model.",
-                limit = transcript.lastRetryLimit
+                errorKind = "model_failure"
             )
             transcript.setNotice(null)
             emitNow()
