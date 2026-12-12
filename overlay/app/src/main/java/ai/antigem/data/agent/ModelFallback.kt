@@ -15,6 +15,21 @@ import kotlinx.coroutines.flow.asStateFlow
  * order). The walk tries the same provider's other models first, then the other providers' — that is the cheapest
  * move, and crossing providers (a process restart in Claude Code, a thread copy in Codex) is the last resort.
  */
+/**
+ * A backend saw its agent schedule an internal retry for a model/provider failure (Claude Code's `api_retry`,
+ * OpenCode's `session.retry.scheduled`, Codex's `error` with `willRetry`, DSH's `llm/retry`). ChatViewModel's
+ * fallback reads this to switch models at once instead of waiting out the agent's retry backoff. [sequence]
+ * grows with every signal from that backend, so a stale value replayed to a new collector is easy to ignore;
+ * [modelId] is the model that failed, so a late signal from an interrupted turn cannot be mistaken for the
+ * retry turn's failure after the switch.
+ */
+data class ModelRetrySignal(
+    val chatId: String,
+    val modelId: String,
+    val modelFailure: Boolean,
+    val sequence: Long
+)
+
 object ModelFallback {
 
     /** Most switches for one prompt, so a provider with hundreds of models cannot walk forever. */
