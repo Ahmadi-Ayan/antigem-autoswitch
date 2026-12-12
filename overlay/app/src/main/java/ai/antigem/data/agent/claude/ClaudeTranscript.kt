@@ -218,6 +218,10 @@ class ClaudeTranscript {
     fun userText(userUuid: String): String? =
         turns.filterIsInstance<UserTurn>().firstOrNull { it.uuid == userUuid }?.text
 
+    /** The newest user prompt's uuid (the early model fallback rewinds to it before any error card exists). */
+    fun latestUserUuid(): String? =
+        (turns.lastOrNull { it is UserTurn } as? UserTurn)?.uuid
+
     /** The last user prompt before the assistant message [assistantMessageId]. */
     fun userBefore(assistantMessageId: String): String? {
         val idx = turns.indexOfFirst { it is AssistantTurn && it.id == assistantMessageId }
