@@ -9,11 +9,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Auto model fallback: when a reply fails because the model's limit is used up, the chat switches to another model
- * and asks again by itself (the state machine lives in ChatViewModel; this holds the setting and the model order).
- * The walk tries the same provider's other models first, then the other providers' — a limit is usually per key,
- * so the same provider's next model is the cheapest move, and crossing providers (a process restart in Claude Code,
- * a thread copy in Codex) is the last resort.
+ * Auto model fallback: when a reply fails because the model/provider could not serve it (limit used up, dead or
+ * unknown model, unavailable provider, timeout, invalid response), the chat switches to another model and asks
+ * again by itself until one works (the state machine lives in ChatViewModel; this holds the setting and the model
+ * order). The walk tries the same provider's other models first, then the other providers' — that is the cheapest
+ * move, and crossing providers (a process restart in Claude Code, a thread copy in Codex) is the last resort.
  */
 object ModelFallback {
 
@@ -26,7 +26,7 @@ object ModelFallback {
     private var prefs: SharedPreferences? = null
 
     private val _enabled = MutableStateFlow(true)
-    /** Switch to another model and retry by itself when a model's limit is used up (Settings → Agents). */
+    /** Switch to a working model and retry by itself when a model fails (Settings → Agents). */
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
     fun init(context: Context) {
