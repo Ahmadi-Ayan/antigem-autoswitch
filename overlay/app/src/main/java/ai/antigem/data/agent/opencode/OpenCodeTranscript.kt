@@ -387,6 +387,9 @@ class OpenCodeTranscript(var sessionId: String = "") {
 
     fun userMessage(id: String): Msg? = messages[id]?.takeIf { it.role == "user" }
 
+    /** The newest user prompt (the early model fallback reverts to it before any error card exists). */
+    fun latestPrompt(): Msg? = messages.values.lastOrNull { it.role == "user" }
+
     /** The user's prompts in this chat, oldest first (as sent: hidden blocks included). */
     fun userPrompts(): List<String> = messages.values.filter { it.role == "user" }.map { it.text }
 
