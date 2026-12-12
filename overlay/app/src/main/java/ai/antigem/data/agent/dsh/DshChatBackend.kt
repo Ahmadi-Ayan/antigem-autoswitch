@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import ai.antigem.data.agent.AgentChatBackend
 import ai.antigem.data.agent.ChatSessionStore
+import ai.antigem.data.agent.ModelRetrySignal
 import ai.antigem.data.agent.claude.isBridgeUnreachable
 import ai.antigem.data.agent.opencode.a
 import ai.antigem.data.agent.opencode.bool
@@ -132,6 +133,11 @@ class DshChatBackend(
     private val _selectedModelId = MutableStateFlow(prefs.model.value)
     /** "provider/model" of the chat on screen (blank: dsh's default route). */
     val selectedModelId: StateFlow<String> = _selectedModelId.asStateFlow()
+
+    private val _modelRetrySignal = MutableStateFlow<ModelRetrySignal?>(null)
+    /** dsh is about to retry a failed model request (`llm/retry`): the auto model fallback switches at once. */
+    val modelRetrySignal: StateFlow<ModelRetrySignal?> = _modelRetrySignal.asStateFlow()
+    private var retrySignalSeq = 0L
     private val _efforts = MutableStateFlow<List<String>>(emptyList())
     /** Reasoning efforts the selected model supports. */
     val efforts: StateFlow<List<String>> = _efforts.asStateFlow()
@@ -1176,6 +1182,20 @@ class DshChatBackend(
         }
     }
 
+    /**
+     * Asks the newest prompt again (the early model fallback interrupted the turn on its first `llm/retry`,
+     * before any error card existed; dsh can't take a turn back, so the prompt repeats in the history).
+     */
+    fun regenerateLatestPrompt() {
+        backendScope.launch(worker) {
+            if (transcript.isTurnActive) { _toasts.tryEmit(L.agent.dshChatBackend.stopTheReplyFirst); return@launch }
+            val user = _messages.value.lastOrNull { it.role == ai.antigem.domain.model.MessageRole.USER }
+            val prompt = user?.let { transcript.promptText(it.id) ?: it.content }
+            if (prompt.isNullOrBlank()) { _toasts.tryEmit(L.agent.dshChatBackend.nothingToRetryHere); return@launch }
+            withContext(Dispatchers.Main) { sendMessage(prompt) }
+        }
+    }
+
     /** The prompt the reply [assistantMessageId] answered (as sent). */
     private fun promptBefore(assistantMessageId: String): String? {
         val list = _messages.value
@@ -1470,6 +1490,15 @@ class DshChatBackend(
                 if (type == "user/message" && d.o("source").str("kind") in HIDDEN_USER_KINDS) return
                 if (type == "session/title" && sid !in customTitles) d.str("title")?.takeIf { it.isNotBlank() }?.let { applyTitle(sid, it) }
                 if (sid != attachedId) return
+                if (type == "llm/retry" || type == "llm/retry-started") {
+                    // tell the auto model fallback on the first retry: it interrupts and switches models
+                    // instead of waiting through dsh's own retries (a 429 is retried 5 times with backoff)
+                    val failure = d.o("failure") ?: d.o("error")
+                    _modelRetrySignal.value = ModelRetrySignal(
+                        sid, _selectedModelId.value,
+                        !transcript.compactPending && DshTranscript.isModelFailureError(failure), ++retrySignalSeq
+                    )
+                }
                 val changed = transcript.apply(ev)
                 if (type in FACT_EVENTS) refreshFacts(type)
                 if (type == "turn/end") {
