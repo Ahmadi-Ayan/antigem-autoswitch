@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import ai.antigem.data.agent.AgentChatBackend
 import ai.antigem.data.agent.ChatSessionStore
+import ai.antigem.data.agent.ModelRetrySignal
 import ai.antigem.data.remote.SlashCommandItem
 import ai.antigem.data.remote.dto.AskQuestionResponseItemDto
 import ai.antigem.domain.model.AgentKind
@@ -11,6 +12,7 @@ import ai.antigem.domain.model.AiModel
 import ai.antigem.domain.model.ChatAttachment
 import ai.antigem.domain.model.ChatMessage
 import ai.antigem.domain.model.Conversation
+import ai.antigem.domain.model.LimitErrors
 import ai.antigem.domain.model.ToolCall
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +72,11 @@ class ClaudeChatBackend(
     private val _startupStatus = MutableStateFlow<String?>(null)
     /** Set while a sent message waits for the claude process to boot (seconds on a phone), or while compacting. */
     val startupStatus: StateFlow<String?> = _startupStatus.asStateFlow()
+
+    private val _modelRetrySignal = MutableStateFlow<ModelRetrySignal?>(null)
+    /** The CLI is about to retry a failed model request (`api_retry`): the auto model fallback switches at once. */
+    val modelRetrySignal: StateFlow<ModelRetrySignal?> = _modelRetrySignal.asStateFlow()
+    private var retrySignalSeq = 0L
 
     private val _isStreaming = MutableStateFlow(false)
     override val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
@@ -937,6 +944,22 @@ class ClaudeChatBackend(
         }
     }
 
+    /**
+     * Asks the newest prompt again (the early model fallback interrupted the turn on its first `api_retry`,
+     * before any error card existed): the chat is cut before that prompt and it is sent on the switched model.
+     */
+    fun regenerateLatestPrompt() {
+        val conv = store.currentConversation.value ?: return
+        backendScope.launch(worker) {
+            if (transcript.isTurnActive) return@launch
+            val userUuid = transcript.latestUserUuid() ?: return@launch
+            val text = transcript.userText(userUuid) ?: return@launch
+            if (rewindLocked(conv.id, userUuid)) {
+                withContext(Dispatchers.Main) { sendPrompt(store.currentConversation.value ?: conv, text, emptyList()) }
+            }
+        }
+    }
+
     /** Cuts chat [id] right before the prompt [userUuid] on the bridge and reloads it. */
     private suspend fun rewindLocked(id: String, userUuid: String): Boolean {
         _isLoadingConversation.value = true
@@ -1718,10 +1741,25 @@ class ClaudeChatBackend(
 
     /** "Provider rate limit (HTTP 429). Retrying in 18s · attempt 6 of 10" from a `system/api_retry` line. */
     private fun showRetryNotice(data: JsonObject) {
+        val status = data["error_status"]?.jsonPrimitive?.intOrNull
+        // tell the auto model fallback now, on the first retry: it interrupts and switches models instead of
+        // waiting out the CLI's backoff (tens of seconds per attempt on a rate-limited router). A rejected key
+        // on the official account is a sign-in problem another model cannot fix; on a custom provider it can.
+        val errorText = listOf("error", "message")
+            .mapNotNull { data[it]?.jsonPrimitive?.contentOrNull }.joinToString("\n")
+        val officialAuth = providerOf(_selectedModelId.value).isEmpty() &&
+            (status == 401 || status == 403 ||
+                errorText.contains("auth", ignoreCase = true) ||
+                errorText.contains("sign in", ignoreCase = true) ||
+                errorText.contains("login", ignoreCase = true))
+        val modelFailure = !officialAuth && !_isCompacting.value &&
+            LimitErrors.isModelFailureText(errorText, status, assumeUnknown = true)
+        attachedId?.let {
+            _modelRetrySignal.value = ModelRetrySignal(it, _selectedModelId.value, modelFailure, ++retrySignalSeq)
+        }
         val attempt = data["attempt"]?.jsonPrimitive?.intOrNull ?: return
         val max = data["max_retries"]?.jsonPrimitive?.intOrNull
         val delaySec = ((data["retry_delay_ms"]?.jsonPrimitive?.longOrNull ?: 0L) + 999) / 1000
-        val status = data["error_status"]?.jsonPrimitive?.intOrNull
         val reason = when {
             status == 429 -> L.agent.claudeChatBackend.rateLimitHttp429
             status == 401 || status == 403 -> L.agent.claudeChatBackend.theKeyWasRejectedHttpStatus(status)
