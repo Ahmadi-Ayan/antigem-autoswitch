@@ -653,7 +653,7 @@ class CodexTranscript(var threadId: String = "") {
                 content.add("<!-- tool_call:$id -->")
             }
         }
-        if (turnEnd) t.error?.let { e -> content.add(errorMarker(errorTitle(e), e.str("message").orEmpty(), e.str("additionalDetails"), limit = isLimitError(e))) }
+        if (turnEnd) t.error?.let { e -> content.add(errorMarker(errorTitle(e), e.str("message").orEmpty(), e.str("additionalDetails"), errorKind = if (isModelFailureError(e)) "model_failure" else "not_model_failure")) }
         val streaming = running && turnEnd
         val started = items.firstOrNull()?.startedAt ?: t.startedAt ?: 0L
         val usage = t.usage
@@ -807,22 +807,29 @@ class CodexTranscript(var threadId: String = "") {
             }
         }
 
-        /** The model's limit is used up (the auto model fallback may switch and retry): by code, else by text. */
-        fun isLimitError(e: JsonObject): Boolean {
+        /**
+         * This model/provider could not serve the turn (the auto model fallback may switch and retry): by
+         * codexErrorInfo kind, else by text. A too-long conversation and a sandbox failure never switch.
+         */
+        fun isModelFailureError(e: JsonObject): Boolean {
             val info = e["codexErrorInfo"]
             val kind = (info as? JsonPrimitive)?.contentOrNull ?: (info as? JsonObject)?.keys?.firstOrNull().orEmpty()
-            if (kind in setOf("usageLimitExceeded", "rateLimitExceeded", "serverOverloaded")) return true
-            if (kind == "contextWindowExceeded") return false
-            return LimitErrors.isLimitText(e.str("message").orEmpty() + "\n" + e.str("additionalDetails").orEmpty())
+            if (kind in setOf("contextWindowExceeded", "sandboxError")) return false
+            if (kind in setOf("usageLimitExceeded", "rateLimitExceeded", "serverOverloaded", "modelNotFound",
+                    "unauthorized", "httpConnectionFailed", "responseStreamConnectionFailed",
+                    "responseStreamDisconnected")) return true
+            return LimitErrors.isModelFailureText(
+                e.str("message").orEmpty() + "\n" + e.str("additionalDetails").orEmpty(), assumeUnknown = true)
         }
 
-        fun errorMarker(title: String, message: String, details: String?, limit: Boolean = false): String {
+        fun errorMarker(title: String, message: String, details: String?,
+                        errorKind: String = "not_model_failure"): String {
             val err = buildJsonObject {
                 put("title", title)
                 put("userMessage", message)
                 put("shortError", message)
                 put("fullError", details.orEmpty())
-                if (limit) put("errorKind", "limit")
+                put("errorKind", errorKind)
             }
             return "<!-- error -->\n${CodexJson.encodeToString(JsonObject.serializer(), err)}\n<!-- /error -->"
         }
