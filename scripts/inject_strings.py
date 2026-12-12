@@ -6,9 +6,9 @@ with open(path, encoding="utf-8") as f:
 
 data["strings"].update(
     {
-        "agents.setupUi.autoSwitchModelOnLimit": "Auto-switch model when its limit runs out",
-        "agents.setupUi.whenAModelsLimitIsUsed": "When a model's limit is used up, switch to the next model (the same provider's first) and ask again by itself.",
-        "chat.viewModel.limitReachedSwitchedToModel": "Limit reached — switched to {model}",
+        "agents.setupUi.autoSwitchModelOnLimit": "Auto-switch to a working model",
+        "agents.setupUi.whenAModelsLimitIsUsed": "When a model's limit is used up or the model doesn't work, switch to the next model (the same provider's first) and ask again by itself.",
+        "chat.viewModel.limitReachedSwitchedToModel": "Switched to {model}",
     }
 )
 
