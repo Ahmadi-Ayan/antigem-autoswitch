@@ -122,8 +122,11 @@ class OpenCodeTranscript(var sessionId: String = "") {
         var errorTitle: String? = null
         /** The provider rejected the account (expired sign-in, invalid key): the card offers to reconnect. */
         var errorAuth = false
-        /** The model's limit is used up: the auto model fallback may switch and retry. */
-        var errorLimit = false
+        /**
+         * For the auto model fallback: "model_failure" when this model/provider could not serve the turn
+         * (switch and retry), "not_model_failure" for local failures (never switch).
+         */
+        var errorKind = "not_model_failure"
         /** The user message was sent from the app and is not confirmed by OpenCode yet. */
         var pending = false
         /** Made in the app (a prompt just sent, an error card): kept until the stored history has it. */
@@ -501,7 +504,7 @@ class OpenCodeTranscript(var sessionId: String = "") {
                 val why = d.o("error").str("message").orEmpty().take(160)
                 retryNotice = L.agent.openCodeTranscript.theProviderIsBusyRetryRetries(retries, MAX_RETRIES) + if (why.isNotBlank()) ": $why" else ""
                 lastRetryError = why
-                lastRetryLimit = d.o("error")?.let { isLimitError(it) } ?: LimitErrors.isLimitText(why)
+                lastRetryModelFailure = d.o("error")?.let { isModelFailureError(it) } ?: LimitErrors.isModelFailureText(why, assumeUnknown = true)
             }
             "session.compaction.started" -> compacting = true
             "session.compaction.ended", "session.compaction.failed" -> compacting = false
@@ -637,17 +640,17 @@ class OpenCodeTranscript(var sessionId: String = "") {
     var lastRetryError: String = ""
         private set
 
-    /** Whether the last retry's reason was a used-up model limit (the auto model fallback reads it). */
-    var lastRetryLimit: Boolean = false
+    /** Whether the last retry's reason was a model/provider failure (the auto model fallback reads it). */
+    var lastRetryModelFailure: Boolean = false
         private set
 
     /** A failure the app found itself (could not send, gave up after retries, no answer): an error card at the end. */
-    fun addError(title: String, message: String, limit: Boolean = false) {
+    fun addError(title: String, message: String, errorKind: String = "not_model_failure") {
         val id = "err_" + System.nanoTime()
         val msg = Msg(id, "assistant", System.currentTimeMillis())
         msg.errorTitle = title
         msg.error = message
-        msg.errorLimit = limit
+        msg.errorKind = errorKind
         msg.local = true
         messages[id] = msg
     }
@@ -666,7 +669,8 @@ class OpenCodeTranscript(var sessionId: String = "") {
         if (error != null) {
             val target = lastAssistant()
             if (target != null && target.error == null) setError(target, error) else if (target == null) {
-                addError(errorTitle(error), error.str("message").orEmpty(), limit = isLimitError(error))
+                addError(errorTitle(error), error.str("message").orEmpty(),
+                    errorKind = if (isModelFailureError(error)) "model_failure" else "not_model_failure")
             }
         }
     }
@@ -697,16 +701,21 @@ class OpenCodeTranscript(var sessionId: String = "") {
         msg.errorTitle = errorTitle(err)
         msg.error = err.str("message") ?: err.toString()
         msg.errorAuth = isAuthError(err)
-        msg.errorLimit = isLimitError(err)
+        msg.errorKind = if (isModelFailureError(err)) "model_failure" else "not_model_failure"
     }
 
-    /** The model's limit is used up: by the error's type/status, else by its raw text. */
-    private fun isLimitError(err: JsonObject): Boolean {
+    /**
+     * This model/provider could not serve the turn: by the error's type/status, else by its raw text. A final
+     * provider error with no recognizable signal still counts; context/permission/cancel endings never do.
+     */
+    private fun isModelFailureError(err: JsonObject): Boolean {
         val type = err.str("type").orEmpty().lowercase()
-        if (type.contains("rate-limit") || type.contains("quota")) return true
-        val status = err.long("status")
-        if (status == 429L || status == 402L) return true
-        return LimitErrors.isLimitText(err.str("message").orEmpty() + "\n" + err.o("response").str("body").orEmpty())
+        val text = err.str("message").orEmpty() + "\n" + err.o("response").str("body").orEmpty()
+        if (type.contains("context") || LimitErrors.isExcludedModelFailure(text)) return false
+        if (type.contains("rate-limit") || type.contains("quota") || type.contains("auth") ||
+            type.startsWith("provider")) return true
+        val status = err.long("status")?.toInt()
+        return LimitErrors.isModelFailureText(text, status, assumeUnknown = true)
     }
 
     private fun isAuthError(err: JsonObject): Boolean {
@@ -821,7 +830,7 @@ class OpenCodeTranscript(var sessionId: String = "") {
             mixLong(m.cost.toRawBits())
             mixLong(m.completed ?: -1L)
             mixStr(m.finish); mixRef(m.error); mixRef(m.errorTitle)
-            mixBool(m.errorAuth); mixBool(m.errorLimit); mixBool(m.pending); mixBool(m.local)
+            mixBool(m.errorAuth); mixStr(m.errorKind); mixBool(m.pending); mixBool(m.local)
             mixInt(m.parts.size)
             for (p in m.parts) {
                 mixRef(p)
@@ -887,7 +896,7 @@ class OpenCodeTranscript(var sessionId: String = "") {
                     put("userMessage", e)
                     put("shortError", e)
                     put("fullError", "")
-                    if (step.errorLimit) put("errorKind", "limit")
+                    put("errorKind", step.errorKind)
                     if (step.errorAuth) put("action", "opencode_providers")
                 }
                 content.add("<!-- error -->\n${OpenCodeJson.encodeToString(JsonObject.serializer(), err)}\n<!-- /error -->")
