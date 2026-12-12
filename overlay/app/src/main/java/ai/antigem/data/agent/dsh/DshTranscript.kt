@@ -780,10 +780,11 @@ class DshTranscript(var sessionId: String = "") {
                         "error" -> {
                             val e = reason.o("error")
                             content.add(errorMarker(errorTitle(e), e.str("message") ?: L.agent.dshTranscript.theModelRequestFailed,
-                                limit = isLimitError(e)))
+                                errorKind = if (isModelFailureError(e)) "model_failure" else "not_model_failure"))
                         }
                         "max-tokens" -> content.add(errorMarker(L.agent.dshTranscript.replyCutOff,
-                            L.agent.dshTranscript.theReplyReachedItsOutputToken))
+                            L.agent.dshTranscript.theReplyReachedItsOutputToken,
+                            errorKind = "not_model_failure"))
                     }
                     if (t > 0) lastAt = t
                 }
@@ -1118,23 +1119,26 @@ class DshTranscript(var sessionId: String = "") {
             }
         }
 
-        /** The model's limit is used up (the auto model fallback may switch and retry): by code, else by text. */
-        fun isLimitError(e: JsonObject?): Boolean {
+        /**
+         * This model/provider could not serve the turn (the auto model fallback may switch and retry): by code or
+         * HTTP status, else by text. A too-long conversation never switches.
+         */
+        fun isModelFailureError(e: JsonObject?): Boolean {
             val code = e.str("code").orEmpty().uppercase()
             if (code.contains("CONTEXT")) return false
-            if (code == "RATE_LIMIT" || code == "QUOTA") return true
+            if (code in setOf("RATE_LIMIT", "QUOTA", "UNKNOWN_MODEL", "INVALID_CREDENTIAL",
+                    "MISSING_CREDENTIAL", "INVALID_REQUEST")) return true
             val status = e.long("status")?.toInt()
-            if (status == 429 || status == 402) return true
-            return LimitErrors.isLimitText(e.str("message").orEmpty())
+            return LimitErrors.isModelFailureText(e.str("message").orEmpty(), status, assumeUnknown = true)
         }
 
-        fun errorMarker(title: String, message: String, limit: Boolean = false): String {
+        fun errorMarker(title: String, message: String, errorKind: String = "not_model_failure"): String {
             val err = buildJsonObject {
                 put("title", title)
                 put("userMessage", message)
                 put("shortError", message)
                 put("fullError", "")
-                if (limit) put("errorKind", "limit")
+                put("errorKind", errorKind)
             }
             return "<!-- error -->\n${DshJson.encodeToString(JsonObject.serializer(), err)}\n<!-- /error -->"
         }
