@@ -448,6 +448,9 @@ class CodexTranscript(var threadId: String = "") {
         item.json.a("content").orEmpty().mapNotNull { it.obj() }.filter { it.str("type") == "text" }.joinToString("\n") { it.str("text").orEmpty() }
     }
 
+    /** The newest turn that carries a prompt (the early model fallback reverts to it before any error card). */
+    fun latestTurnWithPrompt(): Turn? = turns.values.lastOrNull { !promptOf(it).isNullOrBlank() }
+
     /** The ids of the turns, oldest first. */
     fun turnIds(): List<String> = turns.keys.toList()
 
