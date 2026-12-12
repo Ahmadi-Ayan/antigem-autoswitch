@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import ai.antigem.data.agent.AgentChatBackend
 import ai.antigem.data.agent.ChatSessionStore
+import ai.antigem.data.agent.ModelRetrySignal
 import ai.antigem.data.agent.claude.isBridgeUnreachable
 import ai.antigem.data.agent.opencode.a
 import ai.antigem.data.agent.opencode.bool
@@ -170,6 +171,11 @@ class CodexChatBackend(
     val isRefreshingModels: StateFlow<Boolean> = _isRefreshingModels.asStateFlow()
     private val _selectedModelId = MutableStateFlow(prefs.model.value)
     val selectedModelId: StateFlow<String> = _selectedModelId.asStateFlow()
+
+    private val _modelRetrySignal = MutableStateFlow<ModelRetrySignal?>(null)
+    /** Codex is about to retry a failed model request (`error` with `willRetry`): the fallback switches at once. */
+    val modelRetrySignal: StateFlow<ModelRetrySignal?> = _modelRetrySignal.asStateFlow()
+    private var retrySignalSeq = 0L
     private val _efforts = MutableStateFlow<List<String>>(emptyList())
     /** Reasoning efforts the selected model supports. */
     val efforts: StateFlow<List<String>> = _efforts.asStateFlow()
@@ -1474,6 +1480,23 @@ class CodexChatBackend(
     }
 
     /**
+     * Asks the newest prompt again (the early model fallback interrupted the turn on its first `willRetry`
+     * error, before any error card existed): the chat goes back to right before that turn and resends it.
+     */
+    fun regenerateLatestPrompt() {
+        backendScope.launch(worker) {
+            val sid = attachedId ?: return@launch
+            if (transcript.isTurnActive) { _toasts.tryEmit("Stop the reply first"); return@launch }
+            val turn = transcript.latestTurnWithPrompt()
+            val prompt = turn?.let { transcript.promptOf(it) }
+            if (turn == null || prompt.isNullOrBlank()) { _toasts.tryEmit("Nothing to retry here"); return@launch }
+            if (!revertTo(sid, turn.id)) return@launch
+            reload(sid)
+            kotlinx.coroutines.withContext(Dispatchers.Main) { sendMessage(prompt) }
+        }
+    }
+
+    /**
      * Edits a sent prompt: the chat goes back to right before its turn and the text returns to the input. Codex does not
      * undo file changes (only the chat history goes back).
      */
@@ -1822,7 +1845,15 @@ class CodexChatBackend(
         if (tid == null) return
         when (method) {
             "turn/started" -> { turnStartedAt = System.nanoTime(); _notice.value = null }
-            "error" -> if (p.str("willRetry") == "true") _notice.value = L.agent.codexChatBackend.reconnectingO(p.o("error").str("message").orEmpty().take(140))
+            "error" -> if (p.str("willRetry") == "true") {
+                _notice.value = L.agent.codexChatBackend.reconnectingO(p.o("error").str("message").orEmpty().take(140))
+                // tell the auto model fallback on the first retry: it interrupts and switches models instead of
+                // waiting through Codex's own retries
+                _modelRetrySignal.value = ModelRetrySignal(
+                    tid, _selectedModelId.value,
+                    p.o("error")?.let { CodexTranscript.isModelFailureError(it) } ?: true, ++retrySignalSeq
+                )
+            }
         }
         val changed = transcript.apply(method, p)
         if (method == "turn/completed") {
