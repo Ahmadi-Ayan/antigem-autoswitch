@@ -7,7 +7,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,8 +21,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,20 +42,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import ai.antigem.domain.model.AgentKind
 import ai.antigem.ui.components.accent
-import ai.antigem.ui.components.label
 import ai.antigem.ui.components.mergedIntoRow
 import ai.antigem.ui.components.toggleRowSemantics
 import ai.antigem.i18n.L
@@ -67,36 +61,12 @@ import ai.antigem.ui.settings.search.SearchableSetting
 
 private data class AgentOption(val agent: AgentKind, val title: String, val description: String)
 
+// Claude Code is the only agent; the other agents' code stays compiled but is never offered.
 private val AGENT_OPTIONS get() = listOf(
-    AgentOption(
-        AgentKind.AGY,
-        L.common.antigravity,
-        L.agents.setupUi.googlesCodingAgentThroughTheAgy
-    ),
     AgentOption(
         AgentKind.CLAUDE,
         L.common.claudeCode,
         L.agents.setupUi.anthropicsClaudeCodeCliOnThis
-    ),
-    AgentOption(
-        AgentKind.OPENCODE,
-        "OpenCode",
-        L.agents.setupUi.openSourceCodingAgent200Providers
-    ),
-    AgentOption(
-        AgentKind.CODEX,
-        L.common.codex,
-        L.agents.setupUi.openaisCodexCliOnThisDevice
-    ),
-    AgentOption(
-        AgentKind.DSH,
-        L.common.deepseekHarness,
-        L.agents.setupUi.deepseeksCodingAgentAnyProviderOr
-    ),
-    AgentOption(
-        AgentKind.LOCAL,
-        L.common.onDevice,
-        L.agents.setupUi.chatWithAModelThatRuns
     )
 )
 
@@ -117,9 +87,8 @@ private fun unavailable(agent: AgentKind): Unavailable? {
 }
 
 /**
- * The agents to run: tap to turn each on or off (at least one stays on). With several on, the new-chat screen
- * lets you pick the agent per chat; they share the chat list, status and accounts. An agent this build (or where
- * agents run) can't run yet is greyed out: tapping it says why (one already on can still be turned off).
+ * The agent to run: Claude Code, the only one. Kept for the first-launch setup, which shows it as the single
+ * choice; tapping it (re)selects it, it can't be turned off.
  */
 @Composable
 fun AgentSelector(selected: Set<AgentKind>, onSelect: (Set<AgentKind>) -> Unit, modifier: Modifier = Modifier, allowEmpty: Boolean = false) {
@@ -140,10 +109,7 @@ fun AgentSelector(selected: Set<AgentKind>, onSelect: (Set<AgentKind>) -> Unit, 
             Surface(
                 onClick = {
                     if (blocked != null) explain = option.title to blocked
-                    else {
-                        val next = if (isOn) selected - option.agent else selected + option.agent
-                        if (allowEmpty || next.isNotEmpty()) onSelect(next)
-                    }
+                    else onSelect(setOf(option.agent))
                 },
                 shape = RoundedCornerShape(16.dp),
                 color = if (isOn) accent.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface,
@@ -186,7 +152,7 @@ fun AgentSelector(selected: Set<AgentKind>, onSelect: (Set<AgentKind>) -> Unit, 
     }
 }
 
-/** Settings → Agents: change the selection; applying stops the local server and restarts the app with the new agents. */
+/** Settings → Agents. Claude Code is the only agent, so there is no selection to change: just the shared rows. */
 @Composable
 fun AgentsSettingsPage(
     enabled: Set<AgentKind>,
@@ -197,35 +163,8 @@ fun AgentsSettingsPage(
     onOpenAgentMemory: (() -> Unit)? = null,
     onOpenEgm: (() -> Unit)? = null
 ) {
-    var selected by remember(enabled) { mutableStateOf(enabled) }
-    var confirm by remember { mutableStateOf(false) }
     Column(modifier.fillMaxSize().bouncyVerticalScroll(rememberScrollState()).padding(16.dp)) {
-        Text(
-            L.agents.setupUi.agentsYouTurnOffDoNot,
-            fontSize = 12.5.sp,
-            lineHeight = 17.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-        )
-        Spacer(Modifier.height(14.dp))
-        AgentSelector(selected, { selected = it })
-        Spacer(Modifier.height(18.dp))
-        Button(
-            onClick = { confirm = true },
-            enabled = selected != enabled && !isApplying,
-            shape = RoundedCornerShape(14.dp),
-            contentPadding = PaddingValues(vertical = 12.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            if (isApplying) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                Spacer(Modifier.width(10.dp))
-                Text(L.common.restarting)
-            } else {
-                Text(if (selected == enabled) L.agents.setupUi.noChanges else L.agents.setupUi.applyAndRestartApp, fontWeight = FontWeight.SemiBold)
-            }
-        }
         if (onOpenGlobalContext != null) {
-            Spacer(Modifier.height(24.dp))
             ai.antigem.ui.settings.GlobalContextEntryRow(onClick = onOpenGlobalContext)
         }
         if (onOpenAgentMemory != null) {
@@ -278,25 +217,6 @@ fun AgentsSettingsPage(
         }
         Spacer(Modifier.height(12.dp))
         ai.antigem.ui.attention.ChatAlertsSettings()
-    }
-    if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text(L.agents.setupUi.restartToApply, fontWeight = FontWeight.Bold, modifier = Modifier.semantics { heading() }) },
-            text = {
-                Text(
-                    L.agents.setupUi.theLocalServerStopsAndThe,
-                    fontSize = 13.5.sp
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    confirm = false
-                    onApply(selected)
-                }) { Text(L.agents.setupUi.restartApp) }
-            },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text(L.common.cancel) } }
-        )
     }
 }
 
